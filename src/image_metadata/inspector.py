@@ -148,6 +148,7 @@ def scrub_directory(
     output_dir: Path,
     keep_icc_profile: bool = False,
     recursive: bool = False,
+    dry_run: bool = False,
 ) -> list[dict[str, Any]]:
     src_root = Path(source_dir)
     dst_root = Path(output_dir)
@@ -164,8 +165,21 @@ def scrub_directory(
         if entry.suffix.lower() not in SUPPORTED_EXTENSIONS:
             continue
         rel_path = entry.relative_to(src_root)
+        target = dst_root / rel_path
+        if dry_run:
+            report = inspect_image(entry)
+            results.append(
+                {
+                    "dry_run": True,
+                    "source_path": str(entry),
+                    "planned_output_path": str(target),
+                    "exif_field_count": len(report.exif_fields),
+                    "has_gps_info": report.has_gps_info,
+                }
+            )
+            continue
         results.append(
-            strip_metadata_to_copy(entry, dst_root / rel_path, keep_icc_profile=keep_icc_profile)
+            strip_metadata_to_copy(entry, target, keep_icc_profile=keep_icc_profile)
         )
     return results
 
@@ -193,6 +207,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Traverse subdirectories and mirror structure under output_dir",
     )
+    dir_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Audit matching files for EXIF/GPS tags without writing cleaned copies",
+    )
 
     args = parser.parse_args(argv)
     try:
@@ -207,8 +226,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output_dir,
                 keep_icc_profile=args.keep_icc,
                 recursive=args.recursive,
+                dry_run=args.dry_run,
             )
-            print(json.dumps({"processed": len(results), "files": results}, indent=2))
+            print(
+                json.dumps(
+                    {"processed": len(results), "dry_run": args.dry_run, "files": results},
+                    indent=2,
+                )
+            )
         return 0
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError, ValueError, UnidentifiedImageError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

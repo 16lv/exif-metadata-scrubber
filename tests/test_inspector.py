@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -168,3 +169,23 @@ def test_exif_orientation_transposed_upright_and_cli_missing_file(
 
     assert main(["inspect", str(tmp_path / "nonexistent.jpg")]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_scrub_directory_dry_run_audits_without_writing_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src_dir = tmp_path / "raw"
+    dst_dir = tmp_path / "out_dry"
+    src_dir.mkdir()
+
+    img = Image.new("RGB", (16, 16), color=(10, 20, 30))
+    exif = img.getexif()
+    exif[271] = "DryCam"
+    img.save(src_dir / "shot.jpg", format="JPEG", exif=exif.tobytes())
+
+    assert main(["scrub-dir", str(src_dir), str(dst_dir), "--dry-run"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["dry_run"] is True
+    assert payload["processed"] == 1
+    assert payload["files"][0]["exif_field_count"] >= 1
+    assert not dst_dir.exists()
