@@ -189,3 +189,29 @@ def test_scrub_directory_dry_run_audits_without_writing_files(
     assert payload["processed"] == 1
     assert payload["files"][0]["exif_field_count"] >= 1
     assert not dst_dir.exists()
+
+
+def test_strip_reports_byte_sizes_and_scrub_dir_skip_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src_dir = tmp_path / "batch_src"
+    dst_dir = tmp_path / "batch_dst"
+    src_dir.mkdir()
+
+    good_img = Image.new("RGB", (24, 24), color=(30, 120, 200))
+    exif = good_img.getexif()
+    exif[271] = "TestCam"
+    good_img.save(src_dir / "valid.jpg", format="JPEG", exif=exif.tobytes())
+    (src_dir / "corrupt.jpg").write_bytes(b"not-a-valid-jpeg-payload")
+
+    clean_single = tmp_path / "single.jpg"
+    res = strip_metadata_to_copy(src_dir / "valid.jpg", clean_single)
+    assert res["bytes_before"] > 0
+    assert res["bytes_after"] > 0
+    assert res["output_has_exif"] is False
+
+    assert main(["scrub-dir", str(src_dir), str(dst_dir), "--skip-errors"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["processed"] == 2
+    assert any("error" in entry for entry in out["files"])
+    assert (dst_dir / "valid.jpg").is_file()
