@@ -128,15 +128,22 @@ def strip_metadata_to_copy(
         else:
             clean_img = pixel_source
 
-        save_kwargs: dict[str, Any] = {"format": target_format}
-        if icc_profile and target_format != "BMP":
-            save_kwargs["icc_profile"] = icc_profile
-        clean_img.save(target, **save_kwargs)
+        try:
+            save_kwargs: dict[str, Any] = {"format": target_format}
+            if icc_profile and target_format != "BMP":
+                save_kwargs["icc_profile"] = icc_profile
+            clean_img.save(target, **save_kwargs)
+        finally:
+            if clean_img is not pixel_source:
+                clean_img.close()
+            pixel_source.close()
 
     after = inspect_image(target)
     return {
         "source_path": str(source),
         "output_path": str(target),
+        "bytes_before": before.file_size_bytes,
+        "bytes_after": after.file_size_bytes,
         "removed_exif_field_count": len(before.exif_fields),
         "removed_gps_data": before.has_gps_info,
         "output_has_exif": after.has_exif,
@@ -149,6 +156,7 @@ def scrub_directory(
     keep_icc_profile: bool = False,
     recursive: bool = False,
     dry_run: bool = False,
+    skip_errors: bool = False,
 ) -> list[dict[str, Any]]:
     src_root = Path(source_dir)
     dst_root = Path(output_dir)
@@ -166,21 +174,26 @@ def scrub_directory(
             continue
         rel_path = entry.relative_to(src_root)
         target = dst_root / rel_path
-        if dry_run:
-            report = inspect_image(entry)
+        try:
+            if dry_run:
+                report = inspect_image(entry)
+                results.append(
+                    {
+                        "dry_run": True,
+                        "source_path": str(entry),
+                        "planned_output_path": str(target),
+                        "exif_field_count": len(report.exif_fields),
+                        "has_gps_info": report.has_gps_info,
+                    }
+                )
+                continue
             results.append(
-                {
-                    "dry_run": True,
-                    "source_path": str(entry),
-                    "planned_output_path": str(target),
-                    "exif_field_count": len(report.exif_fields),
-                    "has_gps_info": report.has_gps_info,
-                }
+                strip_metadata_to_copy(entry, target, keep_icc_profile=keep_icc_profile)
             )
-            continue
-        results.append(
-            strip_metadata_to_copy(entry, target, keep_icc_profile=keep_icc_profile)
-        )
+        except (ValueError, UnidentifiedImageError, OSError) as exc:
+            if not skip_errors:
+                raise
+            results.append({"source_path": str(entry), "error": str(exc)})
     return results
 
 
@@ -212,6 +225,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Audit matching files for EXIF/GPS tags without writing cleaned copies",
     )
+    dir_cmd.add_argument(
+        "--skip-errors",
+        action="store_true",
+        help="Record corrupt/unidentified images in output instead of aborting the batch",
+    )
 
     args = parser.parse_args(argv)
     try:
@@ -227,6 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 keep_icc_profile=args.keep_icc,
                 recursive=args.recursive,
                 dry_run=args.dry_run,
+                skip_errors=args.skip_errors,
             )
             print(
                 json.dumps(
